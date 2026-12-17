@@ -8,7 +8,7 @@ from modules.self_optimizer.backtest_scorer import (
     ScoringResult,
 )
 from modules.self_optimizer.param_registry import get_defaults, using_params, get_active_param
-from tests.conftest import generate_b1_scenario, write_klines_to_db, write_stock_basic
+from conftest import generate_b1_scenario, write_klines_to_db, write_stock_basic
 
 
 @pytest.fixture

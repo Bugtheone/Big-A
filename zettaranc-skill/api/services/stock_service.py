@@ -25,6 +25,7 @@ def get_full_analysis(ts_code: str, days: int = 120) -> dict[str, Any]:
     pct_chg = 0.0
     try:
         from modules.indicators.data_layer import get_kline_data as _gl
+
         klines_for_pct = _gl(ts_code, days=5)
         if klines_for_pct and len(klines_for_pct) >= 2:
             prev_close = klines_for_pct[-2].close
@@ -43,12 +44,20 @@ def get_full_analysis(ts_code: str, days: int = 120) -> dict[str, Any]:
             daily_klines = []
             for i, k in enumerate(klines):
                 prev_close = klines[i - 1].close if i > 0 else k.close
-                daily_klines.append(DailyData(
-                    ts_code=k.ts_code, trade_date=k.trade_date,
-                    open=k.open, high=k.high, low=k.low, close=k.close,
-                    vol=k.vol, amount=k.amount, pct_chg=k.pct_chg,
-                    prev_close=prev_close,
-                ))
+                daily_klines.append(
+                    DailyData(
+                        ts_code=k.ts_code,
+                        trade_date=k.trade_date,
+                        open=k.open,
+                        high=k.high,
+                        low=k.low,
+                        close=k.close,
+                        vol=k.vol,
+                        amount=k.amount,
+                        pct_chg=k.pct_chg,
+                        prev_close=prev_close,
+                    )
+                )
             wave_data = detect_three_waves(daily_klines)
             kirin_data = detect_kirin_stage(daily_klines)
     except Exception:
@@ -84,11 +93,13 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
     """获取 K 线图表数据（ECharts 列式格式）"""
     from modules.indicators.data_layer import get_kline_data
     from modules.indicators.core import (
-        calculate_ma, calculate_bbi, calculate_bollinger,
+        calculate_ma, calculate_ma_series, calculate_ema_series,
+        calculate_bbi, calculate_bollinger,
         calculate_kdj, calculate_macd,
     )
     from modules.indicators.price_patterns import (
-        calculate_zg_white, calculate_dg_yellow,
+        calculate_zg_white,
+        calculate_dg_yellow,
     )
     from modules.strategies import detect_all_strategies
 
@@ -97,16 +108,32 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
     extra_days = max(days + 130, 250)
     all_klines = get_kline_data(ts_code, days=extra_days)
     if not all_klines:
-        return {"ts_code": ts_code, "dates": [], "ohlc": [], "volumes": [],
-                "pct_chgs": [], "overlays": {}, "signal_markers": [],
-                "kdj": {"k": [], "d": [], "j": []}, "macd": {"dif": [], "dea": [], "hist": []}}
+        return {
+            "ts_code": ts_code,
+            "dates": [],
+            "ohlc": [],
+            "volumes": [],
+            "pct_chgs": [],
+            "overlays": {},
+            "signal_markers": [],
+            "kdj": {"k": [], "d": [], "j": []},
+            "macd": {"dif": [], "dea": [], "hist": []},
+        }
 
     # 只取最近 days 天用于展示
     klines = all_klines[-days:]
     if not klines:
-        return {"ts_code": ts_code, "dates": [], "ohlc": [], "volumes": [],
-                "pct_chgs": [], "overlays": {}, "signal_markers": [],
-                "kdj": {"k": [], "d": [], "j": []}, "macd": {"dif": [], "dea": [], "hist": []}}
+        return {
+            "ts_code": ts_code,
+            "dates": [],
+            "ohlc": [],
+            "volumes": [],
+            "pct_chgs": [],
+            "overlays": {},
+            "signal_markers": [],
+            "kdj": {"k": [], "d": [], "j": []},
+            "macd": {"dif": [], "dea": [], "hist": []},
+        }
 
     # 获取股票名称
     name = _get_stock_name(ts_code)
@@ -138,16 +165,16 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
     for period, key in [(5, "ma5"), (10, "ma10"), (20, "ma20"), (60, "ma60")]:
         ma_vals: list[float | None] = [None] * n
         for i in range(period - 1, n):
-            ma_vals[i] = round(sum(closes[i - period + 1:i + 1]) / period, 2)
+            ma_vals[i] = round(sum(closes[i - period + 1 : i + 1]) / period, 2)
         overlays[key] = ma_vals
 
     # BBI
     bbi_vals: list[float | None] = [None] * n
     for i in range(23, n):  # BBI 需要 MA3/MA6/MA12/MA24
-        ma3 = sum(closes[i - 2:i + 1]) / 3
-        ma6 = sum(closes[i - 5:i + 1]) / 6
-        ma12 = sum(closes[i - 11:i + 1]) / 12
-        ma24 = sum(closes[i - 23:i + 1]) / 24
+        ma3 = sum(closes[i - 2 : i + 1]) / 3
+        ma6 = sum(closes[i - 5 : i + 1]) / 6
+        ma12 = sum(closes[i - 11 : i + 1]) / 12
+        ma24 = sum(closes[i - 23 : i + 1]) / 24
         bbi_vals[i] = round((ma3 + ma6 + ma12 + ma24) / 4, 2)
     overlays["bbi"] = bbi_vals
 
@@ -156,7 +183,7 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
     boll_upper: list[float | None] = [None] * n
     boll_lower: list[float | None] = [None] * n
     for i in range(19, n):
-        window = closes[i - 19:i + 1]
+        window = closes[i - 19 : i + 1]
         mid = sum(window) / 20
         std = (sum((x - mid) ** 2 for x in window) / 20) ** 0.5
         boll_mid[i] = round(mid, 2)
@@ -167,22 +194,25 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
     overlays["boll_lower"] = boll_lower
 
     # 白线 / 黄线（双线战法）
+    # 注意：calculate_zg_white / calculate_dg_yellow 的签名是 (klines) 而非 (klines, index)，
+    # 历史上这里误传了 index 导致每天抛 TypeError 被吞掉 → 序列全为 None、图上从不出线。
+    # 现改为整段序列计算（O(n)），与逐日切片结果一致。
     try:
-        white_line = []
-        yellow_line = []
-        for i in range(len(all_klines) - days, len(all_klines)):
-            try:
-                white_val = calculate_zg_white(all_klines, i)
-                yellow_val = calculate_dg_yellow(all_klines, i)
-                white_line.append(round(white_val, 2) if white_val else None)
-                yellow_line.append(round(yellow_val, 2) if yellow_val else None)
-            except Exception:
-                white_line.append(None)
-                yellow_line.append(None)
-        overlays["white_line"] = white_line
-        overlays["yellow_line"] = yellow_line
-    except Exception:
-        logger.warning("白线/黄线计算失败: %s", ts_code, exc_info=True)
+        closes_all = [k.close for k in all_klines]
+        white_series = calculate_ema_series(calculate_ema_series(closes_all, 10), 10)
+        ma14 = calculate_ma_series(closes_all, 14)
+        ma28 = calculate_ma_series(closes_all, 28)
+        ma57 = calculate_ma_series(closes_all, 57)
+        ma114 = calculate_ma_series(closes_all, 114)
+        yellow_series: list[float | None] = []
+        for a, b, c, d in zip(ma14, ma28, ma57, ma114):
+            yellow_series.append((a + b + c + d) / 4 if None not in (a, b, c, d) else None)
+
+        start = max(0, len(all_klines) - days)
+        overlays["white_line"] = [round(v, 2) if v else None for v in white_series[start:]]
+        overlays["yellow_line"] = [round(v, 2) if v else None for v in yellow_series[start:]]
+    except (IndexError, TypeError, ValueError, ZeroDivisionError) as e:
+        logger.warning("白线/黄线计算失败: %s: %s", ts_code, e)
         overlays["white_line"] = [None] * days
         overlays["yellow_line"] = [None] * days
 
@@ -192,6 +222,7 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
     kdj_j: list[float | None] = [None] * n
     try:
         from modules.indicators.core import precompute_kdj_sequence
+
         kdj_full = precompute_kdj_sequence(all_klines)
         # 截取最后 days 天
         for i, (k_val, d_val, j_val) in enumerate(kdj_full[-days:]):
@@ -200,8 +231,8 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
             kdj_j[i] = round(j_val, 2)
     except Exception:
         for i in range(8, n):
-            low9 = min(lows[i - 8:i + 1])
-            high9 = max(highs[i - 8:i + 1])
+            low9 = min(lows[i - 8 : i + 1])
+            high9 = max(highs[i - 8 : i + 1])
             rsv = 50 if high9 == low9 else (closes[i] - low9) / (high9 - low9) * 100
             k_val = 50 if i == 8 else (kdj_k[i - 1] or 50) * 2 / 3 + rsv / 3
             d_val = 50 if i == 8 else (kdj_d[i - 1] or 50) * 2 / 3 + k_val / 3
@@ -216,6 +247,7 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
     macd_hist: list[float | None] = [None] * n
     try:
         from modules.indicators.core import precompute_macd_sequence
+
         dif_full, dea_full, macd_full = precompute_macd_sequence(all_klines)
         for i in range(n):
             idx = len(all_klines) - days + i
@@ -233,9 +265,10 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
     brick_colors: list[int | None] = [None] * n
     try:
         from modules.indicators.price_patterns import calculate_brick_value
+
         for i in range(n):
             idx = len(all_klines) - days + i
-            sub_klines = all_klines[:idx + 1]
+            sub_klines = all_klines[: idx + 1]
             try:
                 val = calculate_brick_value(sub_klines)
                 brick_values[i] = round(val, 2) if val else None
@@ -243,7 +276,7 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
                 if i > 0 and brick_values[i] is not None and brick_values[i - 1] is not None:
                     brick_colors[i] = 1 if brick_values[i] >= brick_values[i - 1] else -1
                 else:
-                    brick_colors[i] = 1 # 默认红色
+                    brick_colors[i] = 1  # 默认红色
             except Exception:
                 pass
     except Exception:
@@ -256,12 +289,14 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
         date_set = set(dates)
         for s in signals[:30]:  # 最多取 30 个信号
             if s.trade_date in date_set:
-                signal_markers.append({
-                    "date": s.trade_date,
-                    "type": s.strategy.value,
-                    "price": s.price or 0,
-                    "action": s.action,
-                })
+                signal_markers.append(
+                    {
+                        "date": s.trade_date,
+                        "type": s.strategy.value,
+                        "price": s.price or 0,
+                        "action": s.action,
+                    }
+                )
     except Exception:
         logger.warning("信号标注获取失败: %s", ts_code, exc_info=True)
 
@@ -276,7 +311,7 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
 
         for i in range(days):
             idx = len(all_klines) - days + i
-            sub_klines = all_klines[:idx+1]
+            sub_klines = all_klines[: idx + 1]
 
             # 1. 三波理论阶段
             try:
@@ -329,7 +364,7 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
     breathing_wave = []
     for i in range(len(raw_breathing)):
         start = max(0, i - 4)
-        window = raw_breathing[start:i+1]
+        window = raw_breathing[start : i + 1]
         avg = sum(window) / len(window)
         breathing_wave.append(round(avg, 2))
 
@@ -351,7 +386,6 @@ def get_kline_chart_data(ts_code: str, days: int = 120) -> dict[str, Any]:
     }
 
 
-
 def get_signals(ts_code: str, days: int = 120) -> list[dict]:
     """获取战法信号列表"""
     from modules.strategies import detect_all_strategies
@@ -370,13 +404,13 @@ def get_score(ts_code: str) -> dict:
 
 # ── 内部辅助 ──
 
+
 def _get_stock_name(ts_code: str) -> str:
     try:
         from modules.database import get_connection
+
         with get_connection() as conn:
-            row = conn.execute(
-                "SELECT name FROM stock_basic WHERE ts_code=?", (ts_code,)
-            ).fetchone()
+            row = conn.execute("SELECT name FROM stock_basic WHERE ts_code=?", (ts_code,)).fetchone()
             if row:
                 return row[0]
     except Exception:
@@ -388,7 +422,9 @@ def _build_indicators(result, diagnosis) -> dict:
     return {
         "kdj": {"k": result.k, "d": result.d, "j": result.j},
         "macd": {
-            "dif": result.dif, "dea": result.dea, "hist": result.macd_hist,
+            "dif": result.dif,
+            "dea": result.dea,
+            "hist": result.macd_hist,
             "veto": getattr(result, "macd_veto", False),
             "gold_cross": getattr(result, "macd_gold_cross", False),
             "dead_cross": getattr(result, "macd_dead_cross", False),
@@ -398,24 +434,33 @@ def _build_indicators(result, diagnosis) -> dict:
         "bbi": result.bbi,
         "rsi": {"rsi6": result.rsi6, "rsi12": result.rsi12, "rsi24": result.rsi24},
         "bollinger": {
-            "mid": result.boll_mid, "upper": result.boll_upper,
-            "lower": result.boll_lower, "width": result.boll_width,
+            "mid": result.boll_mid,
+            "upper": result.boll_upper,
+            "lower": result.boll_lower,
+            "width": result.boll_width,
             "position": result.boll_position,
         },
         "ma": {
-            "ma5": result.ma5, "ma10": result.ma10,
-            "ma20": result.ma20, "ma60": result.ma60,
-            "high_52w": result.high_52w, "high_52w_dist": result.high_52w_dist,
+            "ma5": result.ma5,
+            "ma10": result.ma10,
+            "ma20": result.ma20,
+            "ma60": result.ma60,
+            "high_52w": result.high_52w,
+            "high_52w_dist": result.high_52w_dist,
         },
         "wr": {"wr5": result.wr5, "wr10": result.wr10},
         "vol_ratio": result.vol_ratio,
         "double_line": {
-            "white": result.zg_white, "yellow": result.dg_yellow,
-            "is_gold_cross": result.is_gold_cross, "is_dead_cross": result.is_dead_cross,
+            "white": result.zg_white,
+            "yellow": result.dg_yellow,
+            "is_gold_cross": result.is_gold_cross,
+            "is_dead_cross": result.is_dead_cross,
         },
         "brick": {
-            "value": result.brick_value, "trend": result.brick_trend,
-            "count": result.brick_count, "trend_up": result.brick_trend_up,
+            "value": result.brick_value,
+            "trend": result.brick_trend,
+            "count": result.brick_count,
+            "trend_up": result.brick_trend_up,
             "is_fanbao": result.is_fanbao,
         },
         "dmi": {"plus": result.dmi_plus, "minus": result.dmi_minus, "adx": result.adx},
@@ -457,16 +502,18 @@ def _build_signals(signals) -> list[dict]:
             p_name = p.name
         else:
             p_name = str(p)
-        result.append({
-            "strategy": s.strategy.value,
-            "date": s.trade_date,
-            "confidence": s.confidence,
-            "action": s.action,
-            "description": s.description,
-            "priority": p_name,
-            "target_price": s.target_price,
-            "stop_loss": s.stop_loss,
-        })
+        result.append(
+            {
+                "strategy": s.strategy.value,
+                "date": s.trade_date,
+                "confidence": s.confidence,
+                "action": s.action,
+                "description": s.description,
+                "priority": p_name,
+                "target_price": s.target_price,
+                "stop_loss": s.stop_loss,
+            }
+        )
     return result
 
 
@@ -496,3 +543,138 @@ def _build_diagnosis(diagnosis) -> dict:
         "risk_level": getattr(diagnosis, "risk_level", "UNKNOWN"),
         "recommendation": getattr(diagnosis, "recommendation", ""),
     }
+# ── 股票搜索（代码 / 中文名称 / 拼音）──
+
+# 索引缓存：首次搜索时懒构建，TTL 到期后自动重建
+_SEARCH_INDEX: list[dict] | None = None
+_SEARCH_INDEX_TS: float = 0.0
+_SEARCH_INDEX_TTL = 30 * 60  # 30 分钟
+_SEARCH_PY_ENABLED: bool | None = None
+
+
+def _pinyin_fields(name: str) -> tuple[str, str]:
+    """返回 (全拼, 首字母)；pypinyin 不可用时返回空串"""
+    global _SEARCH_PY_ENABLED
+    if _SEARCH_PY_ENABLED is False:
+        return "", ""
+    try:
+        from pypinyin import Style, lazy_pinyin
+
+        syllables = lazy_pinyin(name, style=Style.NORMAL)
+        full = "".join(syllables).lower()
+        initials = "".join(s[0] for s in syllables if s).lower()
+        _SEARCH_PY_ENABLED = True
+        return full, initials
+    except Exception as e:
+        _SEARCH_PY_ENABLED = False
+        logger.warning("pypinyin 不可用，股票搜索降级为「代码 + 中文名称」匹配: %s", e)
+        return "", ""
+
+
+def _build_search_index() -> list[dict]:
+    """从 stock_basic 构建搜索索引（代码 / 名称 / 全拼 / 首字母）"""
+    from modules.database import get_connection
+
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT ts_code, name, industry, market FROM stock_basic WHERE name IS NOT NULL AND name != ''"
+        ).fetchall()
+
+    index: list[dict] = []
+    for row in rows:
+        ts_code = row["ts_code"] if "ts_code" in row.keys() else row[0]
+        name = row["name"] if "name" in row.keys() else row[1]
+        industry = row["industry"] if "industry" in row.keys() else row[2]
+        market = row["market"] if "market" in row.keys() else row[3]
+        full, initials = _pinyin_fields(name or "")
+        index.append(
+            {
+                "ts_code": ts_code,
+                "name": name or "",
+                "industry": industry or "",
+                "market": market or "",
+                "code6": (ts_code or "").split(".")[0],
+                "full": full,
+                "initials": initials,
+            }
+        )
+    return index
+
+
+def _get_search_index() -> list[dict]:
+    global _SEARCH_INDEX, _SEARCH_INDEX_TS
+    import time
+
+    now = time.time()
+    if _SEARCH_INDEX is None or now - _SEARCH_INDEX_TS > _SEARCH_INDEX_TTL:
+        _SEARCH_INDEX = _build_search_index()
+        _SEARCH_INDEX_TS = now
+        logger.info("股票搜索索引已构建: %d 条", len(_SEARCH_INDEX))
+    return _SEARCH_INDEX
+
+
+def invalidate_search_index() -> None:
+    """外部（如 sync_stock_basic 之后）主动失效索引"""
+    global _SEARCH_INDEX
+    _SEARCH_INDEX = None
+
+
+def search_stocks(q: str, limit: int = 10) -> list[dict]:
+    """按关键词搜索股票
+
+    匹配优先级：代码前缀 > 名称前缀 > 拼音首字母前缀 > 全拼前缀 > 名称子串 > 全拼子串
+    """
+    keyword = (q or "").strip().lower()
+    if not keyword:
+        return []
+
+    limit = max(1, min(int(limit), 50))
+    index = _get_search_index()
+
+    buckets: dict[str, list[dict]] = {
+        "code_prefix": [],
+        "name_prefix": [],
+        "initials_prefix": [],
+        "full_prefix": [],
+        "name_substr": [],
+        "full_substr": [],
+    }
+
+    for item in index:
+        code6 = item["code6"]
+        name = item["name"].lower()
+        full = item["full"]
+        initials = item["initials"]
+
+        if code6.startswith(keyword) or item["ts_code"].lower().startswith(keyword):
+            buckets["code_prefix"].append(item)
+        elif name.startswith(keyword):
+            buckets["name_prefix"].append(item)
+        elif initials and initials.startswith(keyword):
+            buckets["initials_prefix"].append(item)
+        elif full and full.startswith(keyword):
+            buckets["full_prefix"].append(item)
+        elif keyword in name:
+            buckets["name_substr"].append(item)
+        elif full and keyword in full:
+            buckets["full_substr"].append(item)
+
+    results: list[dict] = []
+    for match_type, items in buckets.items():
+        items.sort(key=lambda x: x["ts_code"])
+        for item in items:
+            if len(results) >= limit:
+                break
+            results.append(
+                {
+                    "ts_code": item["ts_code"],
+                    "name": item["name"],
+                    "industry": item["industry"],
+                    "market": item["market"],
+                    "match_type": match_type,
+                }
+            )
+        if len(results) >= limit:
+            break
+
+    return results

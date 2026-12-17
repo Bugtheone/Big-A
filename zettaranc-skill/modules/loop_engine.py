@@ -21,8 +21,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
+from .strategies.shaofu_b1 import detect_shaofu_b1
+from .strategies.resonance import (
+    DETECTOR_REGISTRY,
+    SignalDetector,
+    detect_b2_resonance,
+    detect_changan_resonance,
+    detect_nana_resonance,
+    detect_pinghang_resonance,
+)
 from .indicators import (
     DailyData,
     TradeSignal,
@@ -77,6 +86,23 @@ class LoopConfig:
     position_pct: float = 0.3  # 单笔仓位比例
     vol_shrink_threshold: float = 0.8  # 缩量判定阈值（当日量 / 前日量 < 此值视为缩量）
 
+    # v3.10.x: 多策略共振开关（默认全部关闭，保持原 B1 单策略行为）
+    enable_b2: bool = False  # B2（B1 后放量长阳确认）
+    enable_changan: bool = False  # 长安战法（三日 B1）
+    enable_nana: bool = False  # 娜娜图形（主升浪回踩）
+    enable_pinghang: bool = False  # 平行重炮（双阳夹阴）
+    min_signals: int = 1  # 投票入场最少策略数（>=min_signals 才入场）
+    signal_weights: dict[str, float] = field(
+        default_factory=lambda: {
+            "B1": 1.0,
+            "B2": 1.2,
+            "长安": 1.5,
+            "娜娜": 1.3,
+            "平行重炮": 1.1,
+        }
+    )
+    min_signal_strength: float = 0.0  # 信号总强度阈值（加权和低于此值则不入场）
+
     @classmethod
     def from_registry(cls, strategy_name: str = "shaofu_v1") -> LoopConfig | None:
         """
@@ -114,6 +140,8 @@ class LoopTrade:
     stop_loss_price: float  # Step 4: 收盘价止损位
     # v3.10.1：移动止损追踪入场后最高点（用于动态抬高止损价）
     highest_after_entry: float = 0.0
+    triggered_strategies: list[str] = field(default_factory=list)  # 触发的策略列表（多策略共振时使用）
+    signal_strength: float = 0.0  # 信号总强度（多策略共振时使用）
     exit_date: str = ""
     exit_price: float = 0
     exit_reason: str = ""  # "卤煮止盈" | "白线跌破" | "止损" | "白线死叉黄线"
@@ -305,55 +333,52 @@ class ShaofuLoopEngine:
         Returns:
             信号字典或 None
         """
-        if len(klines) < 30:
+        # 少妇战法 B1 判定已提升到战法层（modules/strategies/shaofu_b1.py）：
+        # 指标级的 B1 波检测 + 牛绳 + N 型结构 + 缩量回调 + J 值阈值。
+        facts = detect_shaofu_b1(
+            klines,
+            j_threshold=self.config.j_threshold,
+            vol_shrink_threshold=self.config.vol_shrink_threshold,
+        )
+        if facts is None:
             return None
 
-        # --- B1 检测 ---
-        b1 = detect_b1_today(klines)
-        if not b1.get("is_b1"):
-            return None
-
-        j_val = b1.get("b1_j_value", 50)
-
-        # J 值阈值过滤（可配置，默认 SOP 标准 12）
-        if j_val > self.config.j_threshold:
-            return None
-
-        # --- 牛绳检查：白线在黄线上才入场 ---
-        white = calculate_zg_white(klines)
-        yellow = calculate_dg_yellow(klines)
-        if white < yellow:
-            return None
-
-        # --- 缩量回调 ---
+        j_val = facts["j_value"]
         today = klines[-1]
-        yesterday = klines[-2]
-        vol_shrink = today.vol < yesterday.vol * self.config.vol_shrink_threshold
+        n_structure_ok = facts["n_structure_ok"]
+        vol_shrink = facts["vol_shrink"]
 
-        # --- N 型上移结构 ---
-        n_structure_ok = self._check_n_structure(klines, len(klines) - 1)
+        reason_parts = [
+            f"J={j_val:.1f}",
+            f"振幅={facts['b1_amplitude']:.1f}%",
+            f"评分={facts['b1_score']}",
+        ]
+        if n_structure_ok:
+            reason_parts.append("N型上移")
+        if vol_shrink:
+            reason_parts.append("缩量回调")
 
-        # 综合判定：B1 通过 + 牛绳牵牛 + 缩量 + N型结构 OK
-        if b1["is_b1"] and vol_shrink and n_structure_ok:
-            reason_parts = [
-                f"J={j_val:.1f}",
-                f"振幅={b1.get('b1_amplitude', 0):.1f}%",
-                f"评分={b1.get('b1_score', 0)}",
-            ]
-            if n_structure_ok:
-                reason_parts.append("N型上移")
-            if vol_shrink:
-                reason_parts.append("缩量回调")
-
+        # 多策略共振投票（v3.10.x 合并 loop_engine_enhanced）
+        extra = self._vote_signals(klines)
+        if extra:
+            reason_parts.append(f"共振: {', '.join(extra['triggered_strategies'])}")
             return {
                 "is_b1": True,
                 "j_value": j_val,
                 "entry_price": today.close,
                 "signal": True,
                 "reason": "B1: " + ", ".join(reason_parts),
+                "triggered_strategies": extra["triggered_strategies"],
+                "signal_strength": extra["signal_strength"],
             }
 
-        return None
+        return {
+            "is_b1": True,
+            "j_value": j_val,
+            "entry_price": today.close,
+            "signal": True,
+            "reason": "B1: " + ", ".join(reason_parts),
+        }
 
     def check_stop_loss(self, current: DailyData, entry_low: float) -> bool:
         """
@@ -639,9 +664,60 @@ class ShaofuLoopEngine:
         return trade, None
 
     # ----------------------------------------------------------
-    # 主循环
+    # 多策略共振（合并自 loop_engine_enhanced.py；默认关闭以保持原 B1 单策略行为）
     # ----------------------------------------------------------
 
+    def _vote_signals(self, klines: list[DailyData]) -> dict[str, Any] | None:
+        """投票决定多策略共振入场。
+
+        当 LoopConfig 中任意 enable_* 为 True 时，按权重统计触发的策略。
+        仅在触发策略数 ≥ min_signals 且加权信号强度 ≥ min_signal_strength 时返回。
+        """
+        cfg = self.config
+        any_enabled = cfg.enable_b2 or cfg.enable_changan or cfg.enable_nana or cfg.enable_pinghang
+        if not any_enabled:
+            return None
+
+        triggered: list[str] = ["B1"]
+        details: dict[str, dict[str, Any]] = {"B1": {}}
+
+        if cfg.enable_b2:
+            b2 = detect_b2_resonance(klines)
+            if b2:
+                triggered.append("B2")
+                details["B2"] = b2
+        if cfg.enable_changan:
+            ch = detect_changan_resonance(klines)
+            if ch:
+                triggered.append("长安")
+                details["长安"] = ch
+        if cfg.enable_nana:
+            n = detect_nana_resonance(klines)
+            if n:
+                triggered.append("娜娜")
+                details["娜娜"] = n
+        if cfg.enable_pinghang:
+            p = detect_pinghang_resonance(klines)
+            if p:
+                triggered.append("平行重炮")
+                details["平行重炮"] = p
+
+        if len(triggered) < cfg.min_signals:
+            return None
+
+        total_strength = sum(cfg.signal_weights.get(s, 1.0) for s in triggered)
+        if total_strength < cfg.min_signal_strength:
+            return None
+
+        return {
+            "triggered_strategies": triggered,
+            "signal_strength": total_strength,
+            "signal_details": details,
+        }
+
+    # ----------------------------------------------------------
+    # 主循环
+    # ----------------------------------------------------------
     def run_stock(self, klines: list[DailyData], ts_code: str = "") -> list[LoopTrade]:
         """对一只股票运行完整的六步闭环
 
@@ -671,6 +747,8 @@ class ShaofuLoopEngine:
                         entry_reason=signal.get("reason", "B1信号"),
                         stop_loss_price=stop_loss,
                         position_pct=self.config.position_pct,
+                        triggered_strategies=list(signal.get("triggered_strategies") or []),
+                        signal_strength=float(signal.get("signal_strength") or 0.0),
                     )
             else:
                 current_trade, completed = self._apply_exit_checks(klines, day_idx, current_trade)

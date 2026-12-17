@@ -18,10 +18,9 @@ A-Stock-Data 免费数据源客户端
 
 from __future__ import annotations
 
-import json
+
 import logging
 import random
-import subprocess
 import time
 import urllib.request
 from datetime import datetime, timedelta
@@ -29,6 +28,7 @@ from typing import Any
 
 import pandas as pd
 import requests
+from modules.core.rate_limit import wait_min_interval
 
 logger = logging.getLogger(__name__)
 
@@ -210,45 +210,6 @@ def tencent_quote(codes: list[str]) -> dict[str, dict]:
 # 百度股市通 — 日K线带 MA
 # ---------------------------------------------------------------------------
 
-_BUAID_URL = "https://finance.pae.baidu.com/selfselect/getstockquotation"
-
-
-def _baidu_get_json(url: str, params: dict, headers: dict, timeout: int = 12) -> dict:
-    """百度行情请求：requests 优先，403/风控（Result.code==403）时降级 subprocess curl。
-
-    背景：百度按 TLS/JA3 指纹风控 python-requests（2026-09-13 实测 curl 200、
-    requests 无论代理/UA/头组合一律 hit risk 403）。curl 与 requests 同机同 IP，
-    差异仅在 TLS 握手指纹，故用系统 curl 兜底可恢复数据。
-    """
-    try:
-        r = requests.get(url, params=params, headers=headers, timeout=timeout,
-                         proxies={"http": None, "https": None})
-        d = r.json()
-        result = d.get("Result")
-        if isinstance(result, dict) and result.get("code") == 403:
-            raise RuntimeError("baidu risk-control 403")
-        return d
-    except Exception:
-        pass
-    # curl 兜底：-G 拼 query，显式不带代理
-    import shlex
-    qs = "&".join(f"{k}={_urlenc(str(v))}" for k, v in params.items())
-    full = f"{url}?{qs}"
-    cmd = ["curl", "-s", "-m", str(timeout), "--noproxy", "*", full]
-    for k, v in headers.items():
-        cmd += ["-H", f"{k}: {v}"]
-    try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5).stdout
-        return json.loads(out)
-    except Exception as e:
-        logger.debug("[a-stock-data] baidu curl 兜底失败: %s", e)
-        return {}
-
-
-def _urlenc(s: str) -> str:
-    from urllib.parse import quote
-    return quote(s, safe="")
-
 
 def baidu_kline_with_ma(code: str, start_time: str = "") -> dict:
     """百度股市通K线，返回自带 ma5/ma10/ma20 均价"""
@@ -273,7 +234,8 @@ def baidu_kline_with_ma(code: str, start_time: str = "") -> dict:
         "Origin": "https://gushitong.baidu.com",
         "Referer": "https://gushitong.baidu.com/",
     }
-    d = _baidu_get_json(url, params, headers)
+    r = requests.get(url, params=params, headers=headers, timeout=10)
+    d = r.json()
     result = d.get("Result")
     # 百度 API 可能返回 dict 或 list（空结果时返回 []）
     if isinstance(result, list):
@@ -412,6 +374,9 @@ def eastmoney_fund_flow_minute(code: str) -> list[dict]:
     }
     try:
         r = _em_get(url, params=params, headers=headers, timeout=10)
+        if r is None:
+            logger.warning("[a-stock-data] push2 资金流请求失败: 连接异常，已返回 None")
+            return []
         d = r.json()
     except Exception as e:
         logger.warning("[a-stock-data] push2 资金流请求失败: %s", e)
@@ -451,6 +416,9 @@ def stock_fund_flow_120d(code: str) -> list[dict]:
     }
     try:
         r = _em_get(url, params=params, headers=headers, timeout=10)
+        if r is None:
+            logger.warning("[a-stock-data] push2his 资金流请求失败: 连接异常，已返回 None")
+            return []
         d = r.json()
     except Exception as e:
         logger.warning("[a-stock-data] push2his 资金流请求失败: %s", e)
@@ -537,11 +505,8 @@ class AStockDataClient:
         self._last_request_time = 0.0
 
     def _rate_limit(self) -> None:
-        """简单限流"""
-        elapsed = time.time() - self._last_request_time
-        if elapsed < self._min_interval:
-            time.sleep(self._min_interval - elapsed)
-        self._last_request_time = time.time()
+        """最小间隔限流（算法见 modules.core.rate_limit）"""
+        self._last_request_time = wait_min_interval(self._min_interval, self._last_request_time)
 
     def health_check(self) -> bool:
         """检查数据源可达性（腾讯财经不封IP，作为健康检查基准）"""
@@ -770,9 +735,7 @@ class AStockDataClient:
                             # 注意顺序：688 先于 6 判断，否则科创板会被误判为主板
                             "market": "科创板"
                             if code.startswith("688")
-                            else (
-                                "创业板" if code.startswith("3") else ("主板" if code.startswith("6") else "其他")
-                            ),
+                            else ("创业板" if code.startswith("3") else ("主板" if code.startswith("6") else "其他")),
                             "list_date": info.get("list_date", ""),
                             "total_share": info.get("total_shares", 0),
                             "float_share": info.get("float_shares", 0),

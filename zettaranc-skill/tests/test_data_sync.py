@@ -41,10 +41,10 @@ PUBLIC_METHODS = {
     "sync_stock_basic": {},
     "sync_daily_kline": {"start_date": None, "end_date": None},
     "sync_missing": {"days": 730},
-    "sync_all_daily_kline": {"ts_codes": None, "days": 730},
-    "sync_indicator_cache": {"days": 120},
-    "sync_all_indicators": {"ts_codes": None},
-    "sync_daily_and_compute": {"ts_codes": None, "days": 730},
+    "sync_all_daily_kline": {"ts_codes": None, "days": 730, "incremental": False},
+    "sync_indicator_cache": {"days": 120, "warmup": 250, "incremental": False},
+    "sync_all_indicators": {"ts_codes": None, "days": 120, "warmup": 250, "incremental": False},
+    "sync_daily_and_compute": {"ts_codes": None, "days": 730, "incremental": False},
     "sync_stk_factor": {"start_date": None, "end_date": None},
     "sync_all_stk_factor": {"ts_codes": None, "days": 365},
     "ensure_daily_basic_columns": {},
@@ -172,7 +172,7 @@ def test_data_syncer_default_datasource_prefers_tushare_in_jnb(monkeypatch):
 
     monkeypatch.setenv("DATA_MODE", "jnb")
     # 模块级常量在 import 时读取，monkeypatch.setenv 无效，需直接改模块属性
-    monkeypatch.setattr(tc, "TUSHARE_API_URL", "https://tt.xiaodefa.cn")
+    monkeypatch.setenv("TUSHARE_API_URL", "https://tt.xiaodefa.cn")
     monkeypatch.delenv("INDEVS_API_KEY", raising=False)
     monkeypatch.setenv("TUSHARE_TOKEN", "env-token")
     syncer = DataSyncer()
@@ -188,7 +188,7 @@ def test_data_syncer_jnb_missing_url_falls_back_to_a_stock_data(monkeypatch):
     from modules.data_sync.syncer import DataSyncer
 
     monkeypatch.setenv("DATA_MODE", "jnb")
-    monkeypatch.setattr(tc, "TUSHARE_API_URL", "")
+    monkeypatch.setenv("TUSHARE_API_URL", "")
     monkeypatch.delenv("INDEVS_API_KEY", raising=False)
     monkeypatch.setenv("TUSHARE_TOKEN", "env-token")
     syncer = DataSyncer()
@@ -352,5 +352,6 @@ def test_fetch_all_codes_queries_database(monkeypatch):
             return FakeCursor()
 
     monkeypatch.setattr("modules.data_sync.syncer.get_connection", lambda: FakeConn())
+    monkeypatch.setattr("modules.data_sync._infra.get_connection", lambda: FakeConn())
     codes = DataSyncer._fetch_all_codes("SELECT ts_code FROM stock_basic")
     assert codes == ["000001.SZ", "600000.SH"]
