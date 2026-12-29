@@ -4,6 +4,7 @@
 提供单股和组合回测功能。
 """
 
+from .types import BacktestResult as UnifiedBacktestResult
 from .single import (
     Trade,
     BacktestResult,
@@ -34,7 +35,15 @@ from .b1_b2_backtest import (
     run_b1_b2_walkforward,
 )
 
+from .shaofu import (
+    ShaofuBacktestResult,
+    backtest_shaofu_single,
+    summary_text,
+)
+
 __all__ = [
+    # types (统一回测结果接口)
+    "UnifiedBacktestResult",
     # single
     "Trade",
     "BacktestResult",
@@ -57,4 +66,8 @@ __all__ = [
     "run_b1_b2_single",
     "run_b1_b2_pool",
     "run_b1_b2_walkforward",
+    # shaofu（v4.8.0 从 backtest_six_step.py 迁入）
+    "ShaofuBacktestResult",
+    "backtest_shaofu_single",
+    "summary_text",
 ]

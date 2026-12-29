@@ -2,7 +2,13 @@
 Tushare 中转 API 客户端
 支持 Tushare SDK 方式调用中转 API
 
-中转服务文档: http://tsy.xiaodefa.cn/docs.html
+关于 TUSHARE_API_URL：
+    该值是「基础路径」，SDK 会自动追加 /{接口名}（见 tushare/pro/client.py:42），
+    最终请求为 {TUSHARE_API_URL}/daily 这样的形式。
+
+    因此必须填路径式中转服务，例如 https://api.waditu.com/dataapi；
+    不能填 https://api.tushare.pro（官方端点只在根路径接受 POST，
+    被追加路径后返回 404）。
 """
 
 import os
@@ -11,6 +17,7 @@ import logging
 from typing import Any, Optional
 
 import requests
+from modules.core.rate_limit import wait_min_interval
 
 from modules.core.errors import ErrorCode, ZettarancError
 
@@ -20,13 +27,30 @@ try:
 except ImportError:
     print("请先安装依赖: pip install requests pandas python-dotenv tushare")
 
-# dotenv 加载已移至 modules/__init__.py（包级别一次性加载，override=True）
-
 logger = logging.getLogger(__name__)
 
 TUSHARE_API_URL = os.environ.get("TUSHARE_API_URL", "")
 VERIFY_TOKEN_URL = os.environ.get("TUSHARE_VERIFY_TOKEN_URL", "")
 TUSHARE_TOKEN = os.environ.get("TUSHARE_TOKEN", "")
+
+
+def current_api_url() -> str:
+    """当前生效的 tushare 中转 API 地址。
+
+    **唯一来源是实时环境变量**。它同时是 :class:`TushareClient` 的可用性判定
+    与 :func:`modules.datasource_resolution.resolve_provider` 的决议依据——
+    两边必须看到同一个值，否则会出现"决议说 tushare、实际构造抛 CONFIG_MISSING"。
+
+    刻意**不**回退到模块常量：常量是 import 时的快照，回退会让"清空配置"
+    这个操作失效（环境变量已清空，常量却把旧值捡回来）。``TUSHARE_API_URL``
+    常量保留给外部读取，但不再参与判定。
+    """
+    return os.environ.get("TUSHARE_API_URL", "")
+
+
+def current_token() -> str:
+    """当前生效的 tushare token（与 :func:`current_api_url` 同源同逻辑）。"""
+    return os.environ.get("TUSHARE_TOKEN", "")
 
 
 class TushareClient:
@@ -45,7 +69,10 @@ class TushareClient:
     """
 
     def __init__(self, token: str | None = None) -> None:
-        self.token = token or TUSHARE_TOKEN
+        # 用 current_token()/current_api_url() 而不是 import 时的模块常量——
+        # 判定口径必须与 resolve_provider() 完全一致（见那两个函数的 docstring）
+        self.token = token or current_token()
+        api_url = current_api_url()
         data_mode = os.getenv("DATA_MODE", "websearch")
 
         # 仅在 JNB 模式下强制检查 API 配置
@@ -55,17 +82,19 @@ class TushareClient:
                     ErrorCode.CONFIG_MISSING,
                     "JNB 模式下未设置 TUSHARE_TOKEN，请在 .env 中配置。\n或者将 DATA_MODE 改为 websearch。",
                 )
-            if not TUSHARE_API_URL:
+            if not api_url:
                 raise ZettarancError(
                     ErrorCode.CONFIG_MISSING,
                     "JNB 模式下未设置 TUSHARE_API_URL，请在 .env 中配置中转 API 地址。\n"
-                    "示例：TUSHARE_API_URL=https://tt.xiaodefa.cn",
+                    "注意：该地址是「基础路径」，SDK 会自动追加 /{接口名}，需填路径式中转服务。\n"
+                    "示例：TUSHARE_API_URL=https://api.waditu.com/dataapi\n"
+                    "不能填 https://api.tushare.pro（官方端点只接受根路径 POST，会被追加成 404）",
                 )
 
             # 初始化 Tushare SDK
             ts.set_token(self.token)
             self._pro = ts.pro_api()
-            self._pro._DataApi__http_url = TUSHARE_API_URL
+            self._pro._DataApi__http_url = api_url
         else:
             self._pro = None
 
@@ -80,10 +109,8 @@ class TushareClient:
         self.last_request_time = 0.0
 
     def _rate_limit(self, api_name: str = ""):
-        elapsed = time.time() - self.last_request_time
-        if elapsed < self.min_request_interval:
-            time.sleep(self.min_request_interval - elapsed)
-        self.last_request_time = time.time()
+        # 最小间隔限流：算法在 modules.core.rate_limit（此前 4 个客户端各抄一份）
+        self.last_request_time = wait_min_interval(self.min_request_interval, self.last_request_time)
 
     def _call_api_with_retry(self, api_name: str, func, *args, **kwargs):
         """带退避算法和限流控制的 API 调用封装

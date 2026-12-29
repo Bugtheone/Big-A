@@ -76,6 +76,11 @@ def get_db_connection() -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
+    # busy_timeout 是连接级设置（非持久），每个连接都必须设。
+    # 批量同步 5 线程并发写时，锁等待可达 24 秒（实测），
+    # 超过 Python sqlite3 默认的 5 秒即抛 database is locked。
+    # 30 秒经实测可将失败率从 ~12% 降到 0。见 docs/TODO.md P0。
+    conn.execute("PRAGMA busy_timeout=30000;")
     return conn
 
 
@@ -99,10 +104,9 @@ def get_connection() -> Generator[sqlite3.Connection, None, None]:
 
 
 def init_tracking_tables(conn: sqlite3.Connection) -> None:
-    """初始化自我改进系统跟踪表（4 张表 + 索引）
+    """初始化自我改进系统跟踪表（4 张表 + 索引）。
 
-    表定义对应 modules/tracking_tables.sql，所有表名以 _self 结尾，
-    与主系统表区分。
+    所有表名以 _self 结尾，与主系统表区分。
     """
     cursor = conn.cursor()
 
@@ -624,7 +628,7 @@ def init_database() -> None:
             ON llm_response_log(model, request_date DESC)
         """)
 
-        # 12. 自我改进系统跟踪表（tracking_tables.sql）
+        # 12. 自我改进系统跟踪表（init_tracking_tables）
         init_tracking_tables(conn)
 
         print(f"数据库初始化完成: {get_db_path()}")
